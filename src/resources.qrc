@@ -1,0 +1,29 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="DesignTokens.qml">DesignTokens.qml</file>
+        <file alias="P5Card.qml">P5Card.qml</file>
+        <file alias="P5Header.qml">P5Header.qml</file>
+        <file alias="P5NavItem.qml">P5NavItem.qml</file>
+        <file alias="P5Button.qml">P5Button.qml</file>
+        <file alias="P5TextField.qml">P5TextField.qml</file>
+        <file alias="P5MoneyField.qml">P5MoneyField.qml</file>
+        <file alias="P5ComboBox.qml">P5ComboBox.qml</file>
+        <file alias="P5RadioButton.qml">P5RadioButton.qml</file>
+        <file alias="P5CheckBox.qml">P5CheckBox.qml</file>
+        <file alias="P5FormField.qml">P5FormField.qml</file>
+        <file alias="P5CategorySelector.qml">P5CategorySelector.qml</file>
+        <file alias="P5Dialog.qml">P5Dialog.qml</file>
+        <file alias="OverviewView.qml">OverviewView.qml</file>
+        <file alias="RecordsView.qml">RecordsView.qml</file>
+        <file alias="GoalsView.qml">GoalsView.qml</file>
+        <file alias="RoadmapView.qml">RoadmapView.qml</file>
+        <file alias="AgentsView.qml">AgentsView.qml</file>
+        <file alias="ReportsView.qml">ReportsView.qml</file>
+        <file alias="SettingsView.qml">SettingsView.qml</file>
+        <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
+        <file alias="logo.png">../assets/Artaku_ Dynamic Red-White Emblem.png</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/id.json">i18n/id.json</file>
+    </qresource>
+</RCC>

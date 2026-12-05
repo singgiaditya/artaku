@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Artaku
+Comment=Personal financial command center
+Comment[id]=Pusat kendali keuangan pribadi
+Exec=artaku %f
+Icon=artaku
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=artaku

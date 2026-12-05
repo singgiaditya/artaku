@@ -1,0 +1,23 @@
+pkgname=artaku
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Personal financial command center for Omarchy Linux'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'xdg-desktop-portal')
+makedepends=('gcc' 'make')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/artaku "$pkgdir/usr/bin/artaku"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/artaku.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/artaku.svg"
+  install -Dm644 "$startdir/artaku.desktop" "$pkgdir/usr/share/applications/artaku.desktop"
+}
