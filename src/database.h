@@ -20,6 +20,8 @@ public:
     bool setThemeMode(const QString &mode);
     bool setReducedMotion(bool enabled);
     bool setMonthlyEssentialExpenses(qint64 amount);
+    bool updateCashOnHand(qint64 newAmount, bool logAdjustmentRecord, const QString &txDate,
+                          const QString &category, const QString &note);
     bool setAiConfig(const QString &endpoint, const QString &model, const QString &apiKey);
 
     // Categories
@@ -43,11 +45,18 @@ public:
     QVariantList goals();
     qint64 addGoal(const QString &name, const QString &description, const QString &category,
                    qint64 targetAmount, qint64 currentAmount, qint64 monthlyTarget,
-                   const QString &targetDate, int priority);
+                   const QString &targetDate, int priority, const QString &goalType = "purchase");
     bool updateGoal(qint64 id, const QString &name, const QString &description, const QString &category,
-                    qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority);
+                    qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority,
+                    const QString &goalType = "purchase");
     bool setGoalStatus(qint64 id, const QString &status);
     bool addGoalContribution(qint64 goalId, qint64 amount, const QString &txDate, const QString &description);
+    bool completeGoal(qint64 goalId, qint64 paidAmount, bool recordExpense, bool deductCashOnHand,
+                      const QString &txDate, const QString &description);
+    bool withdrawFromGoal(qint64 goalId, qint64 amount, const QString &reason, const QString &txDate,
+                          bool addToCashOnHand, bool logExpense);
+    bool transferBetweenGoals(qint64 fromGoalId, qint64 toGoalId, qint64 amount,
+                              const QString &reason, const QString &txDate);
 
     // Roadmap & AI Proposals (Phase 2 & 3 foundation)
     QVariantList activeRoadmapAllocations();

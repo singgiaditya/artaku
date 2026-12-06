@@ -38,7 +38,8 @@ FinancialSummary Calculator::summarizeMonth(const QVariantList &transactions,
 
     for (const QVariant &item : goals) {
         const QVariantMap goal = item.toMap();
-        if (goal.value("status").toString() == "archived")
+        const QString goalStatus = goal.value("status").toString();
+        if (goalStatus == "archived" || goalStatus == "completed")
             continue;
         const qint64 current = goal.value("currentAmount").toLongLong();
         summary.totalSavings += current;

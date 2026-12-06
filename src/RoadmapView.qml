@@ -92,9 +92,8 @@ Item {
                             primary: true
                             onClicked: {
                                 var list = []
-                                for (var i = 0; i < backend.goals.length; ++i) {
-                                    var g = backend.goals[i]
-                                    if (g.status === "archived") continue
+                                for (var i = 0; i < backend.activeGoals.length; ++i) {
+                                    var g = backend.activeGoals[i]
                                     list.push({
                                         goalId: g.id,
                                         priority: g.priority,
@@ -112,7 +111,7 @@ Item {
                         Layout.fillHeight: true
                         clip: true
                         spacing: 8
-                        model: backend.goals
+                        model: backend.activeGoals
                         delegate: Item {
                             required property var modelData
                             width: ListView.view.width

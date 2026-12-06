@@ -40,6 +40,8 @@ void Backend::refreshAll() {
     m_themeMode = profile.value("themeMode", "omarchy").toString();
     m_reducedMotion = profile.value("reducedMotion", false).toBool();
     m_monthlyEssentialExpenses = profile.value("monthlyEssentialExpenses", 0).toLongLong();
+    m_cashOnHand = profile.value("cashOnHand", 0).toLongLong();
+    m_cashOnHandUpdatedAt = profile.value("cashOnHandUpdatedAt").toString();
     m_aiEndpoint = profile.value("aiEndpoint").toString();
     m_aiModel = profile.value("aiModel").toString();
     m_aiApiKey = profile.value("aiApiKey").toString();
@@ -128,6 +130,25 @@ void Backend::refreshAll() {
                     d["label"] = QString("[CONTRIBUTE GOAL #%1] +Rp %2")
                                      .arg(static_cast<qint64>(op.value("goalId").toDouble()))
                                      .arg(static_cast<qint64>(op.value("amount").toDouble()));
+                } else if (type == "complete_goal") {
+                    d["label"] = QString("[COMPLETE GOAL #%1] Rp %2")
+                                     .arg(static_cast<qint64>(op.value("goalId").toDouble()))
+                                     .arg(static_cast<qint64>(op.value("paidAmount").toDouble()));
+                } else if (type == "withdraw_goal") {
+                    d["label"] = QString("[WITHDRAW GOAL #%1] -Rp %2 (%3)")
+                                     .arg(static_cast<qint64>(op.value("goalId").toDouble()))
+                                     .arg(static_cast<qint64>(op.value("amount").toDouble()))
+                                     .arg(op.value("reason").toString());
+                    d["delta"] = -1;
+                } else if (type == "transfer_goal") {
+                    d["label"] = QString("[TRANSFER GOAL #%1 -> #%2] Rp %3 (%4)")
+                                     .arg(static_cast<qint64>(op.value("fromGoalId").toDouble()))
+                                     .arg(static_cast<qint64>(op.value("toGoalId").toDouble()))
+                                     .arg(static_cast<qint64>(op.value("amount").toDouble()))
+                                     .arg(op.value("reason").toString());
+                } else if (type == "update_cash_on_hand") {
+                    d["label"] = QString("[CASH ON HAND] -> Rp %1")
+                                     .arg(static_cast<qint64>(op.value("newAmount").toDouble()));
                 } else if (type == "set_goal_status") {
                     d["label"] = QString("[GOAL #%1 STATUS] -> %2")
                                      .arg(static_cast<qint64>(op.value("id").toDouble()))
@@ -150,6 +171,7 @@ void Backend::refreshAll() {
     }
 
     // Enrich goals with deterministic progress % for QML convenience
+    m_activeGoals.clear();
     for (int i = 0; i < m_goals.size(); ++i) {
         QVariantMap g = m_goals[i].toMap();
         g["progressPercent"] = Calculator::goalProgressPercent(
@@ -158,6 +180,9 @@ void Backend::refreshAll() {
             g.value("currentAmount").toLongLong(), g.value("targetAmount").toLongLong(),
             g.value("monthlyTarget").toLongLong());
         m_goals[i] = g;
+        const QString status = g.value("status").toString();
+        if (status != "completed" && status != "archived")
+            m_activeGoals.append(g);
     }
 
     const FinancialSummary summary = Calculator::summarizeMonth(
@@ -298,13 +323,13 @@ bool Backend::confirmPlannedTransaction(qint64 id) {
 
 bool Backend::addGoal(const QString &name, const QString &description, const QString &category,
                       qint64 targetAmount, qint64 currentAmount, qint64 monthlyTarget,
-                      const QString &targetDate, int priority) {
+                      const QString &targetDate, int priority, const QString &goalType) {
     if (name.trimmed().isEmpty()) {
         setError(tr("Goal name is required."));
         return false;
     }
     const qint64 id = m_db.addGoal(name.trimmed(), description, category, targetAmount,
-                                   currentAmount, monthlyTarget, targetDate, priority);
+                                   currentAmount, monthlyTarget, targetDate, priority, goalType);
     if (id < 0) {
         setError(m_db.lastError());
         return false;
@@ -315,12 +340,13 @@ bool Backend::addGoal(const QString &name, const QString &description, const QSt
 }
 
 bool Backend::updateGoal(qint64 id, const QString &name, const QString &description, const QString &category,
-                         qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority) {
+                         qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority,
+                         const QString &goalType) {
     if (name.trimmed().isEmpty()) {
         setError(tr("Goal name is required."));
         return false;
     }
-    if (!m_db.updateGoal(id, name.trimmed(), description, category, targetAmount, monthlyTarget, targetDate, priority)) {
+    if (!m_db.updateGoal(id, name.trimmed(), description, category, targetAmount, monthlyTarget, targetDate, priority, goalType)) {
         setError(tr("Failed to update goal."));
         return false;
     }
@@ -345,6 +371,78 @@ bool Backend::contributeToGoal(qint64 goalId, qint64 amount, const QString &txDa
         return false;
     }
     setStatus(tr("Contribution added to goal."));
+    refreshAll();
+    return true;
+}
+
+bool Backend::completeGoal(qint64 goalId, qint64 paidAmount, bool recordExpense, bool deductCashOnHand,
+                           const QString &txDate, const QString &description) {
+    if (paidAmount < 0 || (recordExpense && paidAmount <= 0)) {
+        setError(tr("Paid amount must be greater than zero when recording an expense."));
+        return false;
+    }
+    if (!m_db.completeGoal(goalId, paidAmount, recordExpense, deductCashOnHand, txDate, description)) {
+        setError(tr("Failed to complete goal."));
+        return false;
+    }
+    setStatus(tr("Goal marked as completed."));
+    refreshAll();
+    return true;
+}
+
+bool Backend::withdrawFromGoal(qint64 goalId, qint64 amount, const QString &reason, const QString &txDate,
+                               bool addToCashOnHand, bool logExpense) {
+    if (amount <= 0) {
+        setError(tr("Withdrawal amount must be greater than zero."));
+        return false;
+    }
+    if (reason.trimmed().isEmpty()) {
+        setError(tr("Withdrawal reason is required."));
+        return false;
+    }
+    if (!m_db.withdrawFromGoal(goalId, amount, reason, txDate, addToCashOnHand, logExpense)) {
+        setError(m_db.lastError().isEmpty() ? tr("Failed to withdraw from goal.") : m_db.lastError());
+        return false;
+    }
+    setStatus(tr("Funds withdrawn from goal."));
+    refreshAll();
+    return true;
+}
+
+bool Backend::transferBetweenGoals(qint64 fromGoalId, qint64 toGoalId, qint64 amount,
+                                   const QString &reason, const QString &txDate) {
+    if (fromGoalId <= 0 || toGoalId <= 0 || fromGoalId == toGoalId) {
+        setError(tr("Select a different destination goal."));
+        return false;
+    }
+    if (amount <= 0) {
+        setError(tr("Transfer amount must be greater than zero."));
+        return false;
+    }
+    if (reason.trimmed().isEmpty()) {
+        setError(tr("Transfer reason is required."));
+        return false;
+    }
+    if (!m_db.transferBetweenGoals(fromGoalId, toGoalId, amount, reason, txDate)) {
+        setError(m_db.lastError().isEmpty() ? tr("Failed to transfer funds between goals.") : m_db.lastError());
+        return false;
+    }
+    setStatus(tr("Funds transferred between goals."));
+    refreshAll();
+    return true;
+}
+
+bool Backend::updateCashOnHand(qint64 newAmount, bool logAdjustmentRecord,
+                               const QString &txDate, const QString &category, const QString &note) {
+    if (newAmount < 0) {
+        setError(tr("Cash on hand cannot be negative."));
+        return false;
+    }
+    if (!m_db.updateCashOnHand(newAmount, logAdjustmentRecord, txDate, category, note)) {
+        setError(tr("Failed to update cash on hand."));
+        return false;
+    }
+    setStatus(tr("Cash on hand updated."));
     refreshAll();
     return true;
 }
@@ -499,6 +597,8 @@ void Backend::askAiAgent(const QString &prompt, const QString &conversationId) {
     context["monthlyExpenses"] = static_cast<qint64>(m_monthlyExpenses);
     context["monthlyCashFlow"] = static_cast<qint64>(m_monthlyCashFlow);
     context["availableBudget"] = static_cast<qint64>(m_availableBudget);
+    context["cashOnHand"] = static_cast<qint64>(m_cashOnHand);
+    context["cashOnHandUpdatedAt"] = m_cashOnHandUpdatedAt;
     context["monthlyEssentialExpenses"] = static_cast<qint64>(m_monthlyEssentialExpenses);
     context["goals"] = QJsonArray::fromVariantList(m_goals);
     context["activeRoadmap"] = QJsonArray::fromVariantList(m_activeRoadmap);
@@ -509,7 +609,7 @@ void Backend::askAiAgent(const QString &prompt, const QString &conversationId) {
         "Format your response cleanly in Markdown (headings, bullet points, bold numbers). "
         "You can propose actions across the app (transactions, goals, roadmap, settings) for user approval by including ONE ```json block: "
         "{\"summary\":\"...\",\"operations\":[{\"type\":\"add_transaction\",\"amount\":50000,\"txDate\":\"2026-12-05\",\"category\":\"Food & Living\",\"description\":\"Lunch\",\"txType\":\"expense\"}]} "
-        "(supported types: add_transaction, update_transaction, delete_transaction, confirm_planned, add_goal, update_goal, contribute_goal, set_goal_status, set_essential_expenses, save_roadmap). "
+        "(supported types: add_transaction, update_transaction, delete_transaction, confirm_planned, add_goal, update_goal, contribute_goal, complete_goal, withdraw_goal, transfer_goal, set_goal_status, update_cash_on_hand, set_essential_expenses, save_roadmap). "
         "Analyze this Artaku context and answer:\n\n"
         "Context:\n" + QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Compact)) +
         (historyText.isEmpty() ? QString() : ("\n\nSession History:\n" + historyText)) +

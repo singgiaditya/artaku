@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
@@ -54,6 +55,8 @@ bool Database::initSchema() {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             currency TEXT NOT NULL DEFAULT 'IDR',
             monthly_essential_expenses INTEGER NOT NULL DEFAULT 0,
+            cash_on_hand INTEGER NOT NULL DEFAULT 0,
+            cash_on_hand_updated_at TEXT NOT NULL DEFAULT '',
             theme_mode TEXT NOT NULL DEFAULT 'omarchy' CHECK (theme_mode IN ('omarchy', 'artaku')),
             reduced_motion INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
@@ -78,6 +81,8 @@ bool Database::initSchema() {
             target_date TEXT,
             priority INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'completed', 'archived')),
+            goal_type TEXT NOT NULL DEFAULT 'purchase' CHECK (goal_type IN ('purchase', 'reserve')),
+            paid_amount INTEGER NOT NULL DEFAULT 0 CHECK (paid_amount >= 0),
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );)sql",
@@ -169,6 +174,43 @@ bool Database::initSchema() {
             return false;
         }
     }
+
+    // Safe column migrations for existing databases
+    QSet<QString> profileCols;
+    if (q.exec("PRAGMA table_info(user_profile)")) {
+        while (q.next())
+            profileCols.insert(q.value(1).toString());
+    }
+    if (!profileCols.contains("cash_on_hand")) {
+        if (!q.exec("ALTER TABLE user_profile ADD COLUMN cash_on_hand INTEGER NOT NULL DEFAULT 0")) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
+    if (!profileCols.contains("cash_on_hand_updated_at")) {
+        if (!q.exec("ALTER TABLE user_profile ADD COLUMN cash_on_hand_updated_at TEXT NOT NULL DEFAULT ''")) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
+
+    QSet<QString> goalCols;
+    if (q.exec("PRAGMA table_info(goals)")) {
+        while (q.next())
+            goalCols.insert(q.value(1).toString());
+    }
+    if (!goalCols.contains("goal_type")) {
+        if (!q.exec("ALTER TABLE goals ADD COLUMN goal_type TEXT NOT NULL DEFAULT 'purchase'")) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
+    if (!goalCols.contains("paid_amount")) {
+        if (!q.exec("ALTER TABLE goals ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0")) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
     return true;
 }
 
@@ -229,12 +271,15 @@ qint64 Database::ensureCategory(const QString &name, const QString &kind) {
 
 QVariantMap Database::userProfile() {
     QVariantMap out;
-    QSqlQuery q("SELECT currency, monthly_essential_expenses, theme_mode, reduced_motion FROM user_profile WHERE id = 1", m_db);
+    QSqlQuery q("SELECT currency, monthly_essential_expenses, theme_mode, reduced_motion, "
+                "cash_on_hand, cash_on_hand_updated_at FROM user_profile WHERE id = 1", m_db);
     if (q.exec() && q.next()) {
         out["currency"] = q.value(0).toString();
         out["monthlyEssentialExpenses"] = q.value(1).toLongLong();
         out["themeMode"] = q.value(2).toString();
         out["reducedMotion"] = q.value(3).toInt() != 0;
+        out["cashOnHand"] = q.value(4).toLongLong();
+        out["cashOnHandUpdatedAt"] = q.value(5).toString();
     }
     QSqlQuery aiQ("SELECT endpoint, model, api_key FROM ai_config WHERE id = 1", m_db);
     if (aiQ.exec() && aiQ.next()) {
@@ -271,6 +316,64 @@ bool Database::setMonthlyEssentialExpenses(qint64 amount) {
     q.bindValue(":amt", amount);
     q.bindValue(":now", nowIso());
     return q.exec();
+}
+
+bool Database::updateCashOnHand(qint64 newAmount, bool logAdjustmentRecord, const QString &txDate,
+                                const QString &category, const QString &note) {
+    if (newAmount < 0)
+        return false;
+
+    m_db.transaction();
+    qint64 previousAmount = 0;
+    {
+        QSqlQuery sel("SELECT cash_on_hand FROM user_profile WHERE id = 1", m_db);
+        if (!sel.exec() || !sel.next()) {
+            m_lastError = sel.lastError().text();
+            m_db.rollback();
+            return false;
+        }
+        previousAmount = sel.value(0).toLongLong();
+    }
+
+    const QString now = nowIso();
+    const QString effectiveDate = txDate.trimmed().isEmpty() ? QDate::currentDate().toString("yyyy-MM-dd") : txDate.trimmed();
+    QSqlQuery upd(m_db);
+    upd.prepare("UPDATE user_profile SET cash_on_hand = :amt, cash_on_hand_updated_at = :date, updated_at = :now WHERE id = 1");
+    upd.bindValue(":amt", newAmount);
+    upd.bindValue(":date", effectiveDate);
+    upd.bindValue(":now", now);
+    if (!upd.exec()) {
+        m_lastError = upd.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
+    const qint64 delta = newAmount - previousAmount;
+    if (logAdjustmentRecord && delta != 0) {
+        const QString txType = (delta < 0) ? QStringLiteral("expense") : QStringLiteral("income");
+        const qint64 absDelta = qAbs(delta);
+        const QString finalCat = category.trimmed().isEmpty() ? QStringLiteral("Other") : category.trimmed();
+        const QString finalDesc = note.trimmed().isEmpty()
+                                      ? QString("Cash-on-hand adjustment (%1 -> %2)").arg(previousAmount).arg(newAmount)
+                                      : note.trimmed();
+        const qint64 txId = addTransaction(absDelta, effectiveDate, finalCat, finalDesc,
+                                           txType, QStringLiteral("confirmed"), QStringLiteral("none"), -1, {});
+        if (txId < 0) {
+            m_db.rollback();
+            return false;
+        }
+    }
+
+    if (!m_db.commit())
+        return false;
+
+    logAudit("user", "update_cash_on_hand",
+             QString("{\"previous\":%1,\"new\":%2,\"delta\":%3,\"loggedRecord\":%4}")
+                 .arg(previousAmount)
+                 .arg(newAmount)
+                 .arg(delta)
+                 .arg(logAdjustmentRecord && delta != 0 ? "true" : "false"));
+    return true;
 }
 
 bool Database::setAiConfig(const QString &endpoint, const QString &model, const QString &apiKey) {
@@ -459,7 +562,9 @@ int Database::generateRecurringForMonth(const QString &targetMonth) {
 QVariantList Database::goals() {
     QVariantList list;
     QSqlQuery q("SELECT id, name, description, category, target_amount, current_amount, monthly_target, "
-                "target_date, priority, status FROM goals ORDER BY priority ASC, id ASC", m_db);
+                "target_date, priority, status, goal_type, paid_amount FROM goals "
+                "ORDER BY CASE WHEN status = 'completed' THEN 1 WHEN status = 'archived' THEN 2 ELSE 0 END, "
+                "priority ASC, id ASC", m_db);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return list;
@@ -476,6 +581,8 @@ QVariantList Database::goals() {
         m["targetDate"] = q.value(7).toString();
         m["priority"] = q.value(8).toInt();
         m["status"] = q.value(9).toString();
+        m["goalType"] = q.value(10).toString();
+        m["paidAmount"] = q.value(11).toLongLong();
         list.append(m);
     }
     return list;
@@ -483,12 +590,13 @@ QVariantList Database::goals() {
 
 qint64 Database::addGoal(const QString &name, const QString &description, const QString &category,
                          qint64 targetAmount, qint64 currentAmount, qint64 monthlyTarget,
-                         const QString &targetDate, int priority) {
+                         const QString &targetDate, int priority, const QString &goalType) {
     const QString now = nowIso();
+    const QString normalizedType = (goalType == "reserve") ? QStringLiteral("reserve") : QStringLiteral("purchase");
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO goals (name, description, category, target_amount, current_amount, monthly_target, "
-              "target_date, priority, status, created_at, updated_at) "
-              "VALUES (:name, :desc, :cat, :target, :current, :monthly, :tdate, :prio, 'active', :now, :now)");
+              "target_date, priority, status, goal_type, paid_amount, created_at, updated_at) "
+              "VALUES (:name, :desc, :cat, :target, :current, :monthly, :tdate, :prio, 'active', :gtype, 0, :now, :now)");
     q.bindValue(":name", name);
     q.bindValue(":desc", description);
     q.bindValue(":cat", category.isEmpty() ? "Other" : category);
@@ -497,6 +605,7 @@ qint64 Database::addGoal(const QString &name, const QString &description, const 
     q.bindValue(":monthly", qMax<qint64>(0, monthlyTarget));
     q.bindValue(":tdate", targetDate);
     q.bindValue(":prio", priority);
+    q.bindValue(":gtype", normalizedType);
     q.bindValue(":now", now);
 
     if (!q.exec()) {
@@ -507,10 +616,12 @@ qint64 Database::addGoal(const QString &name, const QString &description, const 
 }
 
 bool Database::updateGoal(qint64 id, const QString &name, const QString &description, const QString &category,
-                          qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority) {
+                          qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority,
+                          const QString &goalType) {
+    const QString normalizedType = (goalType == "reserve") ? QStringLiteral("reserve") : QStringLiteral("purchase");
     QSqlQuery q(m_db);
     q.prepare("UPDATE goals SET name = :name, description = :desc, category = :cat, target_amount = :target, "
-              "monthly_target = :monthly, target_date = :tdate, priority = :prio, updated_at = :now WHERE id = :id");
+              "monthly_target = :monthly, target_date = :tdate, priority = :prio, goal_type = :gtype, updated_at = :now WHERE id = :id");
     q.bindValue(":name", name);
     q.bindValue(":desc", description);
     q.bindValue(":cat", category);
@@ -518,6 +629,7 @@ bool Database::updateGoal(qint64 id, const QString &name, const QString &descrip
     q.bindValue(":monthly", qMax<qint64>(0, monthlyTarget));
     q.bindValue(":tdate", targetDate);
     q.bindValue(":prio", priority);
+    q.bindValue(":gtype", normalizedType);
     q.bindValue(":now", nowIso());
     q.bindValue(":id", id);
     return q.exec();
@@ -553,6 +665,229 @@ bool Database::addGoalContribution(qint64 goalId, qint64 amount, const QString &
         return false;
     }
     return m_db.commit();
+}
+
+bool Database::completeGoal(qint64 goalId, qint64 paidAmount, bool recordExpense, bool deductCashOnHand,
+                            const QString &txDate, const QString &description) {
+    if (goalId <= 0 || paidAmount < 0)
+        return false;
+
+    const QString effectiveDate = txDate.trimmed().isEmpty() ? QDate::currentDate().toString("yyyy-MM-dd") : txDate.trimmed();
+    m_db.transaction();
+    QSqlQuery sel(m_db);
+    sel.prepare("SELECT name, category FROM goals WHERE id = :id");
+    sel.bindValue(":id", goalId);
+    if (!sel.exec() || !sel.next()) {
+        m_lastError = sel.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    const QString goalName = sel.value(0).toString();
+    const QString goalCategory = sel.value(1).toString();
+
+    QSqlQuery upd(m_db);
+    upd.prepare("UPDATE goals SET status = 'completed', paid_amount = :paid, updated_at = :now WHERE id = :id");
+    upd.bindValue(":paid", paidAmount);
+    upd.bindValue(":now", nowIso());
+    upd.bindValue(":id", goalId);
+    if (!upd.exec() || upd.numRowsAffected() == 0) {
+        m_lastError = upd.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
+    if (recordExpense && paidAmount > 0) {
+        const QString finalDesc = description.trimmed().isEmpty()
+                                      ? QString("Completed goal: %1").arg(goalName)
+                                      : description.trimmed();
+        const qint64 txId = addTransaction(
+            paidAmount, effectiveDate, goalCategory.isEmpty() ? QStringLiteral("Other") : goalCategory,
+            finalDesc, QStringLiteral("expense"), QStringLiteral("confirmed"), QStringLiteral("none"), goalId, {});
+        if (txId < 0) {
+            m_db.rollback();
+            return false;
+        }
+    }
+
+    if (deductCashOnHand && paidAmount > 0) {
+        QSqlQuery cashUpd(m_db);
+        cashUpd.prepare("UPDATE user_profile SET cash_on_hand = MAX(0, cash_on_hand - :paid), "
+                        "cash_on_hand_updated_at = :date, updated_at = :now WHERE id = 1");
+        cashUpd.bindValue(":paid", paidAmount);
+        cashUpd.bindValue(":date", effectiveDate);
+        cashUpd.bindValue(":now", nowIso());
+        if (!cashUpd.exec()) {
+            m_lastError = cashUpd.lastError().text();
+            m_db.rollback();
+            return false;
+        }
+    }
+
+    if (!m_db.commit())
+        return false;
+
+    logAudit("user", "complete_goal",
+             QString("{\"goalId\":%1,\"paidAmount\":%2,\"recordExpense\":%3,\"deductCashOnHand\":%4}")
+                 .arg(goalId)
+                 .arg(paidAmount)
+                 .arg(recordExpense ? "true" : "false")
+                 .arg(deductCashOnHand ? "true" : "false"));
+    return true;
+}
+
+bool Database::withdrawFromGoal(qint64 goalId, qint64 amount, const QString &reason, const QString &txDate,
+                                bool addToCashOnHand, bool logExpense) {
+    if (goalId <= 0 || amount <= 0 || reason.trimmed().isEmpty())
+        return false;
+
+    const QString effectiveDate = txDate.trimmed().isEmpty() ? QDate::currentDate().toString("yyyy-MM-dd") : txDate.trimmed();
+    const QString cleanReason = reason.trimmed();
+
+    m_db.transaction();
+    QSqlQuery sel(m_db);
+    sel.prepare("SELECT name, category, current_amount FROM goals WHERE id = :id");
+    sel.bindValue(":id", goalId);
+    if (!sel.exec() || !sel.next()) {
+        m_lastError = sel.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    const QString goalName = sel.value(0).toString();
+    const QString goalCategory = sel.value(1).toString();
+    const qint64 currentAmount = sel.value(2).toLongLong();
+    if (amount > currentAmount) {
+        m_lastError = QStringLiteral("Insufficient goal balance.");
+        m_db.rollback();
+        return false;
+    }
+
+    QSqlQuery upd(m_db);
+    upd.prepare("UPDATE goals SET current_amount = current_amount - :amt, updated_at = :now WHERE id = :id");
+    upd.bindValue(":amt", amount);
+    upd.bindValue(":now", nowIso());
+    upd.bindValue(":id", goalId);
+    if (!upd.exec() || upd.numRowsAffected() == 0) {
+        m_lastError = upd.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
+    const QString cat = goalCategory.isEmpty() ? QStringLiteral("Other") : goalCategory;
+    const QString withdrawDesc = QString("[%1] %2").arg(goalName, cleanReason);
+    const qint64 wTxId = addTransaction(amount, effectiveDate, cat, withdrawDesc,
+                                        QStringLiteral("withdrawal"), QStringLiteral("confirmed"),
+                                        QStringLiteral("none"), goalId, {});
+    if (wTxId < 0) {
+        m_db.rollback();
+        return false;
+    }
+
+    if (logExpense) {
+        const qint64 expTxId = addTransaction(amount, effectiveDate, cat, cleanReason,
+                                              QStringLiteral("expense"), QStringLiteral("confirmed"),
+                                              QStringLiteral("none"), goalId, {});
+        if (expTxId < 0) {
+            m_db.rollback();
+            return false;
+        }
+    } else if (addToCashOnHand) {
+        QSqlQuery cashUpd(m_db);
+        cashUpd.prepare("UPDATE user_profile SET cash_on_hand = cash_on_hand + :amt, "
+                        "cash_on_hand_updated_at = :date, updated_at = :now WHERE id = 1");
+        cashUpd.bindValue(":amt", amount);
+        cashUpd.bindValue(":date", effectiveDate);
+        cashUpd.bindValue(":now", nowIso());
+        if (!cashUpd.exec()) {
+            m_lastError = cashUpd.lastError().text();
+            m_db.rollback();
+            return false;
+        }
+    }
+
+    if (!m_db.commit())
+        return false;
+
+    logAudit("user", "withdraw_goal",
+             QString("{\"goalId\":%1,\"amount\":%2,\"reason\":\"%3\",\"addToCashOnHand\":%4,\"logExpense\":%5}")
+                 .arg(goalId)
+                 .arg(amount)
+                 .arg(cleanReason)
+                 .arg(addToCashOnHand ? "true" : "false")
+                 .arg(logExpense ? "true" : "false"));
+    return true;
+}
+
+bool Database::transferBetweenGoals(qint64 fromGoalId, qint64 toGoalId, qint64 amount,
+                                    const QString &reason, const QString &txDate) {
+    Q_UNUSED(txDate)
+    if (fromGoalId <= 0 || toGoalId <= 0 || fromGoalId == toGoalId || amount <= 0 || reason.trimmed().isEmpty())
+        return false;
+
+    const QString cleanReason = reason.trimmed();
+    m_db.transaction();
+
+    QSqlQuery selFrom(m_db);
+    selFrom.prepare("SELECT current_amount FROM goals WHERE id = :id");
+    selFrom.bindValue(":id", fromGoalId);
+    if (!selFrom.exec() || !selFrom.next()) {
+        m_lastError = selFrom.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    if (selFrom.value(0).toLongLong() < amount) {
+        m_lastError = QStringLiteral("Insufficient source goal balance.");
+        m_db.rollback();
+        return false;
+    }
+
+    QSqlQuery selTo(m_db);
+    selTo.prepare("SELECT status FROM goals WHERE id = :id");
+    selTo.bindValue(":id", toGoalId);
+    if (!selTo.exec() || !selTo.next()) {
+        m_lastError = selTo.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    const QString toStatus = selTo.value(0).toString();
+    if (toStatus == "completed" || toStatus == "archived") {
+        m_lastError = QStringLiteral("Destination goal is not active.");
+        m_db.rollback();
+        return false;
+    }
+
+    const QString now = nowIso();
+    QSqlQuery dec(m_db);
+    dec.prepare("UPDATE goals SET current_amount = current_amount - :amt, updated_at = :now WHERE id = :id");
+    dec.bindValue(":amt", amount);
+    dec.bindValue(":now", now);
+    dec.bindValue(":id", fromGoalId);
+    if (!dec.exec() || dec.numRowsAffected() == 0) {
+        m_lastError = dec.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
+    QSqlQuery inc(m_db);
+    inc.prepare("UPDATE goals SET current_amount = current_amount + :amt, updated_at = :now WHERE id = :id");
+    inc.bindValue(":amt", amount);
+    inc.bindValue(":now", now);
+    inc.bindValue(":id", toGoalId);
+    if (!inc.exec() || inc.numRowsAffected() == 0) {
+        m_lastError = inc.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
+    if (!m_db.commit())
+        return false;
+
+    logAudit("user", "transfer_goal",
+             QString("{\"fromGoalId\":%1,\"toGoalId\":%2,\"amount\":%3,\"reason\":\"%4\"}")
+                 .arg(fromGoalId)
+                 .arg(toGoalId)
+                 .arg(amount)
+                 .arg(cleanReason));
+    return true;
 }
 
 QVariantList Database::activeRoadmapAllocations() {
@@ -771,7 +1106,8 @@ bool Database::decideProposal(qint64 proposalId, bool approve) {
                         static_cast<qint64>(op.value("currentAmount").toDouble()),
                         static_cast<qint64>(op.value("monthlyTarget").toDouble()),
                         op.value("targetDate").toString(),
-                        op.value("priority").toInt(1)) > 0;
+                        op.value("priority").toInt(1),
+                        op.value("goalType").toString("purchase")) > 0;
                 } else if (type == "update_goal") {
                     ok = updateGoal(
                         static_cast<qint64>(op.value("id").toDouble()),
@@ -781,13 +1117,44 @@ bool Database::decideProposal(qint64 proposalId, bool approve) {
                         static_cast<qint64>(op.value("targetAmount").toDouble()),
                         static_cast<qint64>(op.value("monthlyTarget").toDouble()),
                         op.value("targetDate").toString(),
-                        op.value("priority").toInt(1));
+                        op.value("priority").toInt(1),
+                        op.value("goalType").toString("purchase"));
                 } else if (type == "contribute_goal") {
                     ok = addGoalContribution(
                         static_cast<qint64>(op.value("goalId").toDouble()),
                         static_cast<qint64>(op.value("amount").toDouble()),
                         op.value("txDate").toString(QDate::currentDate().toString("yyyy-MM-dd")),
                         op.value("description").toString("AI-assisted contribution"));
+                } else if (type == "complete_goal") {
+                    ok = completeGoal(
+                        static_cast<qint64>(op.value("goalId").toDouble()),
+                        static_cast<qint64>(op.value("paidAmount").toDouble()),
+                        op.value("recordExpense").toBool(true),
+                        op.value("deductCashOnHand").toBool(false),
+                        op.value("txDate").toString(QDate::currentDate().toString("yyyy-MM-dd")),
+                        op.value("description").toString());
+                } else if (type == "withdraw_goal") {
+                    ok = withdrawFromGoal(
+                        static_cast<qint64>(op.value("goalId").toDouble()),
+                        static_cast<qint64>(op.value("amount").toDouble()),
+                        op.value("reason").toString(),
+                        op.value("txDate").toString(QDate::currentDate().toString("yyyy-MM-dd")),
+                        op.value("addToCashOnHand").toBool(false),
+                        op.value("logExpense").toBool(true));
+                } else if (type == "transfer_goal") {
+                    ok = transferBetweenGoals(
+                        static_cast<qint64>(op.value("fromGoalId").toDouble()),
+                        static_cast<qint64>(op.value("toGoalId").toDouble()),
+                        static_cast<qint64>(op.value("amount").toDouble()),
+                        op.value("reason").toString(),
+                        op.value("txDate").toString(QDate::currentDate().toString("yyyy-MM-dd")));
+                } else if (type == "update_cash_on_hand") {
+                    ok = updateCashOnHand(
+                        static_cast<qint64>(op.value("newAmount").toDouble()),
+                        op.value("logAdjustmentRecord").toBool(false),
+                        op.value("txDate").toString(QDate::currentDate().toString("yyyy-MM-dd")),
+                        op.value("category").toString("Other"),
+                        op.value("note").toString());
                 } else if (type == "set_goal_status") {
                     ok = setGoalStatus(static_cast<qint64>(op.value("id").toDouble()), op.value("status").toString("active"));
                 } else if (type == "set_essential_expenses") {

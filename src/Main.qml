@@ -226,7 +226,16 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     currentIndex: win.currentTab
 
-                    OverviewView { rootWin: win; tokens: appTokens }
+                    OverviewView {
+                        rootWin: win; tokens: appTokens
+                        onOpenCashOnHand: {
+                            cashOnHandAmountField.setAmount(backend.cashOnHand)
+                            cashOnHandLogCheck.checked = false
+                            cashOnHandCategoryField.text = "Other"
+                            cashOnHandNoteField.text = ""
+                            cashOnHandDialog.open()
+                        }
+                    }
                     RecordsView {
                         rootWin: win; tokens: appTokens
                         onOpenNewTx: { txDialog.editId = -1; txAmountField.setAmount(0); txDialog.open() }
@@ -239,12 +248,20 @@ ApplicationWindow {
                             txDateField.text = tx.txDate
                             txDialog.open()
                         }
+                        onOpenCashOnHand: {
+                            cashOnHandAmountField.setAmount(backend.cashOnHand)
+                            cashOnHandLogCheck.checked = false
+                            cashOnHandCategoryField.text = "Other"
+                            cashOnHandNoteField.text = ""
+                            cashOnHandDialog.open()
+                        }
                     }
                     GoalsView {
                         rootWin: win; tokens: appTokens
                         onOpenNewGoal: {
                             goalDialog.editId = -1
                             goalCategoryField.setCategory("Emergency Fund")
+                            goalTypeBox.currentIndex = 1
                             goalTargetField.setAmount(0)
                             goalMonthlyField.setAmount(0)
                             goalPriorityField.text = "1"
@@ -254,6 +271,7 @@ ApplicationWindow {
                             goalDialog.editId = g.id
                             goalNameField.text = g.name
                             goalCategoryField.setCategory(g.category)
+                            goalTypeBox.currentIndex = (g.goalType === "reserve") ? 1 : 0
                             goalTargetField.setAmount(g.targetAmount)
                             goalMonthlyField.setAmount(g.monthlyTarget)
                             goalPriorityField.text = String(g.priority || 1)
@@ -264,6 +282,42 @@ ApplicationWindow {
                             contributeDialog.goalName = g.name
                             contributeAmountField.setAmount(g.monthlyTarget > 0 ? g.monthlyTarget : 100000)
                             contributeDialog.open()
+                        }
+                        onOpenCompleteGoal: function(g) {
+                            completeGoalDialog.goalId = g.id
+                            completeGoalDialog.goalName = g.name
+                            completeGoalDialog.goalTargetAmount = g.targetAmount || 0
+                            completeRecordExpenseCheck.checked = true
+                            completeDeductCashCheck.checked = false
+                            completeAmountField.setAmount(g.targetAmount > 0 ? g.targetAmount : g.currentAmount)
+                            completeNoteField.text = qsTr("Paid: %1").arg(g.name)
+                            completeGoalDialog.open()
+                        }
+                        onOpenWithdrawGoal: function(g) {
+                            withdrawGoalDialog.goalId = g.id
+                            withdrawGoalDialog.goalName = g.name
+                            withdrawGoalDialog.goalCurrentAmount = g.currentAmount || 0
+                            withdrawAmountField.setAmount(0)
+                            withdrawReasonField.text = ""
+                            withdrawLogExpenseCheck.checked = true
+                            withdrawAddCashCheck.checked = false
+                            withdrawGoalDialog.open()
+                        }
+                        onOpenTransferGoal: function(g) {
+                            transferGoalDialog.fromGoalId = g.id
+                            transferGoalDialog.fromGoalName = g.name
+                            transferGoalDialog.fromGoalCurrent = g.currentAmount || 0
+                            var destList = []
+                            for (var i = 0; i < backend.activeGoals.length; ++i) {
+                                var ag = backend.activeGoals[i]
+                                if (ag.id !== g.id) destList.push(ag)
+                            }
+                            transferGoalDialog.destGoals = destList
+                            transferDestBox.model = destList.map(function(item) { return item.name + " (#" + item.priority + ")" })
+                            transferDestBox.currentIndex = 0
+                            transferAmountField.setAmount(0)
+                            transferReasonField.text = ""
+                            transferGoalDialog.open()
                         }
                     }
                     RoadmapView { rootWin: win; tokens: appTokens }
@@ -388,6 +442,15 @@ ApplicationWindow {
             }
         }
         P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Goal Type")
+            P5ComboBox {
+                id: goalTypeBox
+                Layout.fillWidth: true
+                tokens: appTokens
+                model: ["purchase", "reserve"]
+            }
+        }
+        P5FormField {
             Layout.fillWidth: true; tokens: appTokens; label: qsTr("Target Amount")
             P5MoneyField {
                 id: goalTargetField
@@ -422,13 +485,15 @@ ApplicationWindow {
             var monthly = goalMonthlyField.amountValue
             var prio = Math.max(1, parseInt(goalPriorityField.text, 10) || 1)
             var cat = goalCategoryField.currentCategory()
+            var gtype = goalTypeBox.currentText || "purchase"
             if (editId > 0) {
-                backend.updateGoal(editId, goalNameField.text, "", cat, target, monthly, "", prio)
+                backend.updateGoal(editId, goalNameField.text, "", cat, target, monthly, "", prio, gtype)
             } else {
-                backend.addGoal(goalNameField.text, "", cat, target, 0, monthly, "", prio)
+                backend.addGoal(goalNameField.text, "", cat, target, 0, monthly, "", prio, gtype)
             }
             goalNameField.text = ""
             goalCategoryField.setCategory("Emergency Fund")
+            goalTypeBox.currentIndex = 0
             goalTargetField.setAmount(0)
             goalMonthlyField.setAmount(0)
             goalPriorityField.text = "1"
@@ -470,6 +535,277 @@ ApplicationWindow {
                 contributeNoteField.text = ""
                 contributeAmountField.setAmount(0)
             }
+        }
+    }
+
+    P5Dialog {
+        id: completeGoalDialog
+        property var goalId: -1
+        property string goalName: ""
+        property var goalTargetAmount: 0
+        tokens: appTokens
+        dialogWidth: 460
+        title: qsTr("Complete Goal: %1").arg(goalName)
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("Mark this goal as completed (item, service, or payment has been bought/paid).")
+            font.pixelSize: 13
+            color: appTokens.inkMuted
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Actual Paid Amount")
+            P5MoneyField {
+                id: completeAmountField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("0")
+            }
+        }
+
+        Label {
+            readonly property var diff: completeGoalDialog.goalTargetAmount - completeAmountField.amountValue
+            Layout.fillWidth: true
+            text: qsTr("Target: %1").arg(win.formatIdr(completeGoalDialog.goalTargetAmount)) + "  •  " +
+                  (diff > 0 ? qsTr("Saved %1").arg(win.formatIdr(diff))
+                            : (diff < 0 ? qsTr("Over by %1").arg(win.formatIdr(Math.abs(diff))) : qsTr("Exact match")))
+            font.pixelSize: 12
+            font.bold: true
+            color: diff >= 0 ? appTokens.statusPositive : appTokens.statusWarning
+        }
+
+        P5CheckBox {
+            id: completeRecordExpenseCheck
+            Layout.fillWidth: true
+            tokens: appTokens
+            checked: true
+            text: qsTr("Record purchase / payment as expense in Records")
+        }
+
+        P5CheckBox {
+            id: completeDeductCashCheck
+            Layout.fillWidth: true
+            tokens: appTokens
+            checked: false
+            text: qsTr("Deduct paid amount from Cash on Hand")
+        }
+
+        P5FormField {
+            visible: completeRecordExpenseCheck.checked
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Description (optional)")
+            P5TextField {
+                id: completeNoteField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("e.g. Paid in full")
+            }
+        }
+
+        onAccepted: {
+            if (goalId > 0) {
+                backend.completeGoal(goalId, completeAmountField.amountValue, completeRecordExpenseCheck.checked,
+                                     completeDeductCashCheck.checked, Qt.formatDate(new Date(), "yyyy-MM-dd"),
+                                     completeNoteField.text)
+                completeNoteField.text = ""
+                completeAmountField.setAmount(0)
+            }
+        }
+    }
+
+    P5Dialog {
+        id: withdrawGoalDialog
+        property var goalId: -1
+        property string goalName: ""
+        property var goalCurrentAmount: 0
+        tokens: appTokens
+        dialogWidth: 460
+        title: qsTr("Withdraw from %1").arg(goalName)
+
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Available in goal: %1").arg(win.formatIdr(goalCurrentAmount))
+            font.pixelSize: 13
+            font.bold: true
+            color: appTokens.statusInfo
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Withdrawal Amount")
+            P5MoneyField {
+                id: withdrawAmountField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("0")
+            }
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Reason (Required)")
+            P5TextField {
+                id: withdrawReasonField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("e.g. Urgent medical expense")
+            }
+        }
+
+        P5CheckBox {
+            id: withdrawLogExpenseCheck
+            Layout.fillWidth: true
+            tokens: appTokens
+            checked: true
+            text: qsTr("Log as expense in Records")
+        }
+
+        P5CheckBox {
+            id: withdrawAddCashCheck
+            visible: !withdrawLogExpenseCheck.checked
+            Layout.fillWidth: true
+            tokens: appTokens
+            checked: false
+            text: qsTr("Add withdrawn funds to Cash on Hand")
+        }
+
+        onAccepted: {
+            if (goalId > 0 && withdrawAmountField.amountValue > 0) {
+                backend.withdrawFromGoal(goalId, withdrawAmountField.amountValue, withdrawReasonField.text,
+                                         Qt.formatDate(new Date(), "yyyy-MM-dd"),
+                                         withdrawAddCashCheck.checked, withdrawLogExpenseCheck.checked)
+                withdrawAmountField.setAmount(0)
+                withdrawReasonField.text = ""
+            }
+        }
+    }
+
+    P5Dialog {
+        id: transferGoalDialog
+        property var fromGoalId: -1
+        property string fromGoalName: ""
+        property var fromGoalCurrent: 0
+        property var destGoals: []
+        tokens: appTokens
+        dialogWidth: 460
+        title: qsTr("Transfer from %1").arg(fromGoalName)
+
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Available in source goal: %1").arg(win.formatIdr(fromGoalCurrent))
+            font.pixelSize: 13
+            font.bold: true
+            color: appTokens.statusInfo
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Destination Goal")
+            P5ComboBox {
+                id: transferDestBox
+                Layout.fillWidth: true
+                tokens: appTokens
+                model: []
+            }
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Transfer Amount")
+            P5MoneyField {
+                id: transferAmountField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("0")
+            }
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Reason (Required)")
+            P5TextField {
+                id: transferReasonField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("e.g. Reprioritize funds")
+            }
+        }
+
+        onAccepted: {
+            if (fromGoalId > 0 && transferDestBox.currentIndex >= 0 && transferDestBox.currentIndex < destGoals.length) {
+                var destId = destGoals[transferDestBox.currentIndex].id
+                backend.transferBetweenGoals(fromGoalId, destId, transferAmountField.amountValue,
+                                             transferReasonField.text, Qt.formatDate(new Date(), "yyyy-MM-dd"))
+                transferAmountField.setAmount(0)
+                transferReasonField.text = ""
+            }
+        }
+    }
+
+    P5Dialog {
+        id: cashOnHandDialog
+        tokens: appTokens
+        dialogWidth: 460
+        title: qsTr("Update Cash on Hand")
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("Current Cash on Hand: %1. This tracks your actual money held now and stays separate from Monthly Budget.")
+                  .arg(win.formatIdr(backend.cashOnHand))
+            font.pixelSize: 13
+            color: appTokens.inkMuted
+        }
+
+        P5FormField {
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Actual Cash on Hand Now")
+            P5MoneyField {
+                id: cashOnHandAmountField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("0")
+            }
+        }
+
+        Label {
+            readonly property var diff: cashOnHandAmountField.amountValue - backend.cashOnHand
+            Layout.fillWidth: true
+            text: qsTr("Difference: ") + (diff >= 0 ? "+" : "-") + win.formatIdr(Math.abs(diff))
+            font.pixelSize: 12
+            font.bold: true
+            color: diff >= 0 ? appTokens.statusPositive : appTokens.statusWarning
+        }
+
+        P5CheckBox {
+            id: cashOnHandLogCheck
+            Layout.fillWidth: true
+            tokens: appTokens
+            checked: false
+            text: qsTr("Also log difference as a Record (expense / income)")
+        }
+
+        P5FormField {
+            visible: cashOnHandLogCheck.checked
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Category (optional)")
+            P5TextField {
+                id: cashOnHandCategoryField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("e.g. Food & Living, Other")
+            }
+        }
+
+        P5FormField {
+            visible: cashOnHandLogCheck.checked
+            Layout.fillWidth: true; tokens: appTokens; label: qsTr("Note (optional)")
+            P5TextField {
+                id: cashOnHandNoteField
+                Layout.fillWidth: true
+                tokens: appTokens
+                hintText: qsTr("e.g. Weekly cash reconciliation")
+            }
+        }
+
+        onAccepted: {
+            backend.updateCashOnHand(cashOnHandAmountField.amountValue, cashOnHandLogCheck.checked,
+                                     Qt.formatDate(new Date(), "yyyy-MM-dd"),
+                                     cashOnHandCategoryField.text, cashOnHandNoteField.text)
         }
     }
 }

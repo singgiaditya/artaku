@@ -20,11 +20,14 @@ class Backend : public QObject {
     Q_PROPERTY(qint64 emergencyFundBalance READ emergencyFundBalance NOTIFY dataChanged)
     Q_PROPERTY(double emergencyFundCoverage READ emergencyFundCoverage NOTIFY dataChanged)
     Q_PROPERTY(qint64 monthlyEssentialExpenses READ monthlyEssentialExpenses NOTIFY settingsChanged)
+    Q_PROPERTY(qint64 cashOnHand READ cashOnHand NOTIFY dataChanged)
+    Q_PROPERTY(QString cashOnHandUpdatedAt READ cashOnHandUpdatedAt NOTIFY dataChanged)
 
     Q_PROPERTY(QString selectedMonth READ selectedMonth WRITE setSelectedMonth NOTIFY periodChanged)
     Q_PROPERTY(QString typeFilter READ typeFilter WRITE setTypeFilter NOTIFY periodChanged)
     Q_PROPERTY(QVariantList transactions READ transactions NOTIFY dataChanged)
     Q_PROPERTY(QVariantList goals READ goals NOTIFY dataChanged)
+    Q_PROPERTY(QVariantList activeGoals READ activeGoals NOTIFY dataChanged)
     Q_PROPERTY(QVariantList categories READ categories NOTIFY dataChanged)
     Q_PROPERTY(QVariantList activeRoadmap READ activeRoadmap NOTIFY roadmapChanged)
     Q_PROPERTY(QVariantList roadmapVersions READ roadmapVersions NOTIFY roadmapChanged)
@@ -62,6 +65,8 @@ public:
     qint64 emergencyFundBalance() const { return m_emergencyFundBalance; }
     double emergencyFundCoverage() const { return m_emergencyFundCoverage; }
     qint64 monthlyEssentialExpenses() const { return m_monthlyEssentialExpenses; }
+    qint64 cashOnHand() const { return m_cashOnHand; }
+    QString cashOnHandUpdatedAt() const { return m_cashOnHandUpdatedAt; }
 
     QString selectedMonth() const { return m_selectedMonth; }
     void setSelectedMonth(const QString &month);
@@ -70,6 +75,7 @@ public:
 
     QVariantList transactions() const { return m_transactions; }
     QVariantList goals() const { return m_goals; }
+    QVariantList activeGoals() const { return m_activeGoals; }
     QVariantList categories() const { return m_categories; }
     QVariantList activeRoadmap() const { return m_activeRoadmap; }
     QVariantList roadmapVersions() const { return m_roadmapVersions; }
@@ -111,15 +117,25 @@ public:
                                        const QString &notes = {});
     Q_INVOKABLE bool deleteTransaction(qint64 id);
     Q_INVOKABLE bool confirmPlannedTransaction(qint64 id);
+    Q_INVOKABLE bool updateCashOnHand(qint64 newAmount, bool logAdjustmentRecord = false,
+                                      const QString &txDate = {}, const QString &category = {},
+                                      const QString &note = {});
 
     // Goals
     Q_INVOKABLE bool addGoal(const QString &name, const QString &description, const QString &category,
                              qint64 targetAmount, qint64 currentAmount, qint64 monthlyTarget,
-                             const QString &targetDate, int priority);
+                             const QString &targetDate, int priority, const QString &goalType = "purchase");
     Q_INVOKABLE bool updateGoal(qint64 id, const QString &name, const QString &description, const QString &category,
-                                qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority);
+                                qint64 targetAmount, qint64 monthlyTarget, const QString &targetDate, int priority,
+                                const QString &goalType = "purchase");
     Q_INVOKABLE bool setGoalStatus(qint64 id, const QString &status);
     Q_INVOKABLE bool contributeToGoal(qint64 goalId, qint64 amount, const QString &txDate, const QString &description);
+    Q_INVOKABLE bool completeGoal(qint64 goalId, qint64 paidAmount, bool recordExpense, bool deductCashOnHand,
+                                  const QString &txDate, const QString &description);
+    Q_INVOKABLE bool withdrawFromGoal(qint64 goalId, qint64 amount, const QString &reason, const QString &txDate,
+                                      bool addToCashOnHand, bool logExpense);
+    Q_INVOKABLE bool transferBetweenGoals(qint64 fromGoalId, qint64 toGoalId, qint64 amount,
+                                          const QString &reason, const QString &txDate);
 
     // Reports & Insights
     Q_INVOKABLE qint64 computeFiTarget(qint64 monthlyLifestyleExpenses, double withdrawalRatePercent) const;
@@ -186,12 +202,15 @@ private:
     qint64 m_emergencyFundBalance = 0;
     double m_emergencyFundCoverage = 0.0;
     qint64 m_monthlyEssentialExpenses = 0;
+    qint64 m_cashOnHand = 0;
+    QString m_cashOnHandUpdatedAt;
 
     QString m_themeMode = "omarchy";
     bool m_reducedMotion = false;
 
     QVariantList m_transactions;
     QVariantList m_goals;
+    QVariantList m_activeGoals;
     QVariantList m_categories;
     QVariantList m_activeRoadmap;
     QVariantList m_roadmapVersions;

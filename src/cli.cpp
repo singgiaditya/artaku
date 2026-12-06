@@ -58,19 +58,22 @@ int Cli::run(const QStringList &args, const QString &dbPath) {
             "1. **Deterministic Math First:** Never invent or guess totals. Read exact numbers from `artaku status --json`.\n"
             "2. **Human-in-the-Loop:** Never modify transactions or active roadmaps directly. Always submit changes as a pending proposal.\n"
             "3. **Data Minimization:** `artaku records --json` omits personal `notes` by default; do not request unnecessary personal details.\n"
-            "4. **Transparent Reasoning:** State assumptions, cash flow impact, and goal completion impact clearly.\n\n"
+            "4. **Transparent Reasoning:** State assumptions, cash flow impact, and goal completion impact clearly.\n"
+            "5. **Cash on Hand vs Budget:** `cashOnHand` is actual money held now; `availableBudget` is monthly cash flow minus planned obligations. Keep them distinct.\n"
+            "6. **Goal Types & Withdrawals:** `purchase` goals can be completed with actual `paidAmount`; `reserve` goals (like Emergency Fund) are saving-only. Any `withdraw_goal` or `transfer_goal` must include a clear `reason`.\n\n"
             "## Logical Agent Roles\n"
             "- **Financial Analyst:** Evaluate income, expenses, cash flow, and emergency fund coverage.\n"
             "- **Financial Planner:** Propose monthly goal allocations (`monthlyAllocation`) that fit within `availableBudget`.\n"
             "- **Financial Coach:** Explain trade-offs and financial concepts in plain language.\n\n"
             "## CLI Commands\n"
-            "- `artaku status --json [--month YYYY-MM]` — Deterministic summary, goals, and active roadmap.\n"
+            "- `artaku status --json [--month YYYY-MM]` — Deterministic summary (`cashOnHand`, `availableBudget`), goals, and active roadmap.\n"
             "- `artaku records --json [--month YYYY-MM] [--type income|expense]` — Transaction history.\n"
             "- `artaku propose --json --file <proposal.json>` — Submit a pending roadmap proposal.\n\n"
             "## Proposal JSON Schema\n"
             "Submit either `operations` (recommended, full-app actions) or `allocations` (roadmap-only):\n"
             "Supported `operations` types: `add_transaction`, `update_transaction`, `delete_transaction`, "
-            "`confirm_planned`, `add_goal`, `update_goal`, `contribute_goal`, `set_goal_status`, "
+            "`confirm_planned`, `add_goal`, `update_goal`, `contribute_goal`, `complete_goal`, "
+            "`withdraw_goal`, `transfer_goal`, `set_goal_status`, `update_cash_on_hand`, "
             "`set_essential_expenses`, `save_roadmap`.\n"
             "```json\n"
             "{\n"
@@ -79,7 +82,7 @@ int Cli::run(const QStringList &args, const QString &dbPath) {
             "  \"reasoning\": \"User requested expense entry and new device goal\",\n"
             "  \"operations\": [\n"
             "    {\"type\": \"add_transaction\", \"amount\": 50000, \"txDate\": \"2026-12-05\", \"category\": \"Food & Living\", \"description\": \"Lunch\", \"txType\": \"expense\"},\n"
-            "    {\"type\": \"add_goal\", \"name\": \"MacBook\", \"category\": \"Technology & Devices\", \"targetAmount\": 20000000, \"monthlyTarget\": 500000, \"priority\": 2}\n"
+            "    {\"type\": \"add_goal\", \"name\": \"MacBook\", \"category\": \"Technology & Devices\", \"targetAmount\": 20000000, \"monthlyTarget\": 500000, \"priority\": 2, \"goalType\": \"purchase\"}\n"
             "  ]\n"
             "}\n"
             "```\n";
@@ -119,6 +122,8 @@ int Cli::run(const QStringList &args, const QString &dbPath) {
         out["monthlyExpenses"] = static_cast<qint64>(sum.monthlyExpenses);
         out["monthlyCashFlow"] = static_cast<qint64>(sum.monthlyCashFlow);
         out["availableBudget"] = static_cast<qint64>(sum.availableBudget);
+        out["cashOnHand"] = static_cast<qint64>(profile.value("cashOnHand", 0).toLongLong());
+        out["cashOnHandUpdatedAt"] = profile.value("cashOnHandUpdatedAt").toString();
         out["totalSavings"] = static_cast<qint64>(sum.totalSavings);
         out["emergencyFundBalance"] = static_cast<qint64>(sum.emergencyFundBalance);
         out["emergencyFundCoverageMonths"] = sum.emergencyFundCoverage;

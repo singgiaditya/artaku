@@ -73,6 +73,106 @@ private slots:
         QCOMPARE(backend.categoryBreakdown().size(), 1);
     }
 
+    void goalCompletionUpdatesSavingsAndOptionalExpense() {
+        QTemporaryDir dir;
+        auto *picker = new FakeFilePicker();
+        Backend backend(dir.filePath("artaku.db"), picker);
+        const QString month = backend.selectedMonth();
+        const QString date = month + "-10";
+
+        QVERIFY(backend.updateCashOnHand(12000000, false, date, "", ""));
+        QVERIFY(backend.addGoal("Laptop", "Work device", "Technology and Devices", 10000000, 10000000, 1000000, "", 1, "purchase"));
+        QVERIFY(backend.addGoal("Rent", "Annual rent", "Family Responsibilities", 5000000, 5000000, 500000, "", 2, "purchase"));
+        QCOMPARE(backend.activeGoals().size(), 2);
+        QCOMPARE(backend.totalSavings(), qint64(15000000));
+
+        const qint64 laptopId = backend.goals().at(0).toMap().value("id").toLongLong();
+        const qint64 rentId = backend.goals().at(1).toMap().value("id").toLongLong();
+
+        // Complete Laptop with real paid amount (cheaper than target) + expense + cash deduction
+        QVERIFY(backend.completeGoal(laptopId, 9200000, true, true, date, "Paid: Laptop"));
+        QCOMPARE(backend.goals().size(), 2);
+        QCOMPARE(backend.activeGoals().size(), 1);
+        QCOMPARE(backend.activeGoals().first().toMap().value("name").toString(), QString("Rent"));
+        QCOMPARE(backend.goals().last().toMap().value("status").toString(), QString("completed"));
+        QCOMPARE(backend.goals().last().toMap().value("paidAmount").toLongLong(), qint64(9200000));
+        QCOMPARE(backend.totalSavings(), qint64(5000000));
+        QCOMPARE(backend.monthlyExpenses(), qint64(9200000));
+        QCOMPARE(backend.cashOnHand(), qint64(2800000));
+
+        // Complete Rent without recording a new expense
+        QVERIFY(backend.completeGoal(rentId, 5000000, false, false, date, ""));
+        QCOMPARE(backend.activeGoals().size(), 0);
+        QCOMPARE(backend.totalSavings(), qint64(0));
+        QCOMPARE(backend.monthlyExpenses(), qint64(9200000));
+
+        // Reopen Rent
+        QVERIFY(backend.setGoalStatus(rentId, "active"));
+        QCOMPARE(backend.activeGoals().size(), 1);
+        QCOMPARE(backend.totalSavings(), qint64(5000000));
+    }
+
+    void goalTypesWithdrawAndTransferBetweenGoals() {
+        QTemporaryDir dir;
+        auto *picker = new FakeFilePicker();
+        Backend backend(dir.filePath("artaku.db"), picker);
+        const QString month = backend.selectedMonth();
+        const QString date = month + "-15";
+
+        QVERIFY(backend.addGoal("Emergency Fund", "Reserve only", "Emergency Fund", 10000000, 6000000, 500000, "", 1, "reserve"));
+        QVERIFY(backend.addGoal("Laptop", "Work laptop", "Technology and Devices", 15000000, 2000000, 500000, "", 2, "purchase"));
+
+        const qint64 efId = backend.goals().at(0).toMap().value("id").toLongLong();
+        const qint64 laptopId = backend.goals().at(1).toMap().value("id").toLongLong();
+        QCOMPARE(backend.goals().at(0).toMap().value("goalType").toString(), QString("reserve"));
+        QCOMPARE(backend.goals().at(1).toMap().value("goalType").toString(), QString("purchase"));
+        QCOMPARE(backend.totalSavings(), qint64(8000000));
+
+        // Withdraw requires non-empty reason and sufficient balance
+        QVERIFY(!backend.withdrawFromGoal(efId, 1000000, "   ", date, false, true));
+        QVERIFY(!backend.withdrawFromGoal(efId, 9000000, "Too much", date, false, true));
+        QVERIFY(backend.withdrawFromGoal(efId, 1500000, "Urgent medical bill", date, false, true));
+        QCOMPARE(backend.goals().at(0).toMap().value("currentAmount").toLongLong(), qint64(4500000));
+        QCOMPARE(backend.totalSavings(), qint64(6500000));
+        QCOMPARE(backend.monthlyExpenses(), qint64(1500000));
+
+        // Transfer requires different goal, non-empty reason, sufficient balance, and keeps totalSavings unchanged
+        QVERIFY(!backend.transferBetweenGoals(efId, efId, 500000, "Same goal", date));
+        QVERIFY(!backend.transferBetweenGoals(efId, laptopId, 500000, "", date));
+        QVERIFY(!backend.transferBetweenGoals(efId, laptopId, 9999999, "Too much", date));
+        QVERIFY(backend.transferBetweenGoals(efId, laptopId, 1000000, "Urgent laptop replacement", date));
+        QCOMPARE(backend.goals().at(0).toMap().value("currentAmount").toLongLong(), qint64(3500000));
+        QCOMPARE(backend.goals().at(1).toMap().value("currentAmount").toLongLong(), qint64(3000000));
+        QCOMPARE(backend.totalSavings(), qint64(6500000));
+        QCOMPARE(backend.monthlyExpenses(), qint64(1500000));
+    }
+
+    void cashOnHandStaysSeparateFromBudgetUnlessLogged() {
+        QTemporaryDir dir;
+        auto *picker = new FakeFilePicker();
+        Backend backend(dir.filePath("artaku.db"), picker);
+        const QString month = backend.selectedMonth();
+        const QString date = month + "-12";
+
+        QVERIFY(backend.addTransaction(5000000, date, "Salary", "Monthly Salary", "income"));
+        QCOMPARE(backend.availableBudget(), qint64(5000000));
+        QCOMPARE(backend.cashOnHand(), qint64(0));
+
+        // Updating cash-on-hand without logging a record keeps budget untouched
+        QVERIFY(backend.updateCashOnHand(3500000, false, date, "", ""));
+        QCOMPARE(backend.cashOnHand(), qint64(3500000));
+        QCOMPARE(backend.cashOnHandUpdatedAt(), date);
+        QCOMPARE(backend.availableBudget(), qint64(5000000));
+        QCOMPARE(backend.monthlyExpenses(), qint64(0));
+
+        // Updating cash-on-hand with optional record logging creates categorized expense
+        QVERIFY(backend.updateCashOnHand(3000000, true, date, "Food & Living", "Weekly snacks"));
+        QCOMPARE(backend.cashOnHand(), qint64(3000000));
+        QCOMPARE(backend.monthlyExpenses(), qint64(500000));
+        QCOMPARE(backend.availableBudget(), qint64(4500000));
+        QCOMPARE(backend.transactions().first().toMap().value("category").toString(), QString("Food & Living"));
+    }
+
     void backendPersistsThemeModeAndExportsAtomically() {
         QTemporaryDir dir;
         auto *picker = new FakeFilePicker();

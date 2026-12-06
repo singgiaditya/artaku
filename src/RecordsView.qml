@@ -9,6 +9,7 @@ Item {
     required property var tokens
     signal openNewTx()
     signal openEditTx(var tx)
+    signal openCashOnHand()
 
     ColumnLayout {
         anchors.fill: parent
@@ -31,9 +32,70 @@ Item {
             }
             P5Button {
                 tokens: root.tokens
+                text: qsTr("Update Cash on Hand")
+                primary: false
+                onClicked: root.openCashOnHand()
+            }
+            P5Button {
+                tokens: root.tokens
                 text: qsTr("+ Add Record (N)")
                 primary: true
                 onClicked: root.openNewTx()
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+
+            P5Card {
+                Layout.fillWidth: true
+                implicitHeight: 62
+                tokens: root.tokens
+                accentStripeColor: root.tokens.statusInfo
+                borderColor: root.tokens.borderSubtle
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("CASH ON HAND (ACTUAL)")
+                        font.pixelSize: 11
+                        font.bold: true
+                        color: root.tokens.inkMuted
+                    }
+                    Label {
+                        text: rootWin.formatIdr(backend.cashOnHand)
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: root.tokens.statusInfo
+                    }
+                }
+            }
+
+            P5Card {
+                Layout.fillWidth: true
+                implicitHeight: 62
+                tokens: root.tokens
+                accentStripeColor: root.tokens.accentPrimary
+                borderColor: root.tokens.borderSubtle
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("AVAILABLE BUDGET (MONTHLY)")
+                        font.pixelSize: 11
+                        font.bold: true
+                        color: root.tokens.inkMuted
+                    }
+                    Label {
+                        text: rootWin.formatIdr(backend.availableBudget)
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: root.tokens.inkPrimary
+                    }
+                }
             }
         }
 

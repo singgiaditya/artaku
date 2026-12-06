@@ -7,6 +7,7 @@ ScrollView {
     id: root
     required property var rootWin
     required property var tokens
+    signal openCashOnHand()
     contentWidth: availableWidth
 
     ColumnLayout {
@@ -21,6 +22,58 @@ ScrollView {
             tokens: root.tokens
             title: qsTr("FINANCIAL COMMAND CENTER")
             subtitle: backend.selectedMonth
+        }
+
+        // Actual Cash-on-Hand Card (kept distinct from Monthly Budget)
+        P5Card {
+            Layout.fillWidth: true
+            implicitHeight: 92
+            tokens: root.tokens
+            accentStripeColor: root.tokens.statusInfo
+            borderColor: root.tokens.borderHard
+            tilted: !backend.reducedMotion
+            tiltAngle: 0.25
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 16
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label {
+                        text: qsTr("CASH ON HAND (ACTUAL BALANCE)")
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        color: root.tokens.inkMuted
+                    }
+                    Label {
+                        text: rootWin.formatIdr(backend.cashOnHand)
+                        font.pixelSize: 24
+                        font.bold: true
+                        color: root.tokens.inkPrimary
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: backend.cashOnHandUpdatedAt.length > 0
+                          ? qsTr("Last updated: %1 • Separate from Monthly Budget").arg(backend.cashOnHandUpdatedAt)
+                          : qsTr("Actual money held now • Separate from Monthly Budget")
+                    font.pixelSize: 12
+                    color: root.tokens.inkMuted
+                }
+
+                P5Button {
+                    tokens: root.tokens
+                    text: qsTr("Update Cash on Hand")
+                    primary: false
+                    onClicked: root.openCashOnHand()
+                }
+            }
         }
 
         // 6 Alternating-Tilt KPI Cards
@@ -85,7 +138,7 @@ ScrollView {
         }
 
         Repeater {
-            model: backend.goals
+            model: backend.activeGoals
             delegate: P5Card {
                 required property int index
                 required property var modelData
